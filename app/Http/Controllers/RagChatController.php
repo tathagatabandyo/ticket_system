@@ -121,6 +121,24 @@ class RagChatController extends Controller
                 $aborted = true;
             }
 
+            // The provider can end a stream cleanly (no exception, no
+            // unrecoverable Error event) while emitting zero TextDelta
+            // events — e.g. it burns its token budget without producing
+            // visible output. Saving that as a normal empty message would
+            // render as a permanently stuck "Thinking..." indicator on the
+            // client, since it treats empty content as still-in-progress.
+            // Surface it as an explicit error instead.
+            if (! $aborted && trim($fullAssistantText) === '') {
+                Log::warning('rag.chat.empty_generation', [
+                    'agent_id' => $agent->id,
+                    'user_id'  => $userId,
+                    'model'    => $model,
+                ]);
+
+                $fullAssistantText = 'The model did not produce a response. Please try rephrasing your question or asking for less detail.';
+                $this->sse('error', $fullAssistantText);
+            }
+
             $sources = $this->buildSources($chunks);
             $this->sseFull('sources', json_encode(['sources' => $sources]));
             $this->sse('done', '');
