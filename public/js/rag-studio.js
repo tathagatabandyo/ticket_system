@@ -6,11 +6,12 @@ let token        = localStorage.getItem(TOKEN_KEY) || '';
 let agents       = [];
 let currentAgent = null;
 let documents    = [];
-let chatHistory  = [];   // [{role, content, sources?}]
+let chatHistory  = [];   // [{role, content, sources?, incomplete?}]
 let streaming    = false;
 let sources      = [];   // last response sources
 let selectedFile = null;
 let pollTimer    = null;
+let abortController = null;
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
@@ -187,17 +188,27 @@ function renderDocuments() {
         return;
     }
 
-    list.innerHTML = documents.map(doc => `
+    list.innerHTML = documents.map(doc => {
+        const showProgress = doc.status === 'processing' && doc.total_chunks;
+        const percent       = showProgress ? Math.min(doc.progress_percent ?? 0, 100) : 0;
+
+        return `
         <div class="doc-item">
             <div class="doc-icon">${fileIcon(doc.file_type)}</div>
             <div class="doc-info">
                 <div class="doc-name" title="${escHtml(doc.name)}">${escHtml(doc.name)}</div>
                 <div class="doc-meta">${doc.size_human} · ${doc.chunk_count} chunks</div>
                 <span class="doc-status ${doc.status}">${doc.status}</span>
+                ${showProgress ? `
+                <div class="doc-progress">
+                    <div class="doc-progress-bar" style="width:${percent}%"></div>
+                </div>
+                <div class="doc-progress-label">${doc.chunks_processed}/${doc.total_chunks} chunks (${percent}%)</div>
+                ` : ''}
             </div>
             <button class="btn-delete-doc" onclick="deleteDocument(${doc.id})">Delete</button>
-        </div>`
-    ).join('');
+        </div>`;
+    }).join('');
 }
 
 function updateStats() {
@@ -289,7 +300,13 @@ async function deleteDocument(docId) {
 $('chat-textarea').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
-$('btn-send').addEventListener('click', sendMessage);
+$('btn-send').addEventListener('click', () => {
+    if (streaming) {
+        stopGeneration();
+    } else {
+        sendMessage();
+    }
+});
 
 async function sendMessage() {
     const msg = $('chat-textarea').value.trim();
@@ -311,6 +328,8 @@ async function sendMessage() {
     chatHistory.push(assistantTurn);
     renderMessages();
 
+    abortController = new AbortController();
+
     try {
         const resp = await fetch(`${API}/rag/agents/${currentAgent.id}/chat`, {
             method: 'POST',
@@ -322,6 +341,7 @@ async function sendMessage() {
             },
             // The backend now fetches prior history automatically from the database!
             body: JSON.stringify({ message: msg }),
+            signal: abortController.signal,
         });
 
         if (!resp.ok) {
@@ -331,8 +351,9 @@ async function sendMessage() {
 
         const reader  = resp.body.getReader();
         const decoder = new TextDecoder();
-        let   buf     = '';
-        let   curEvt  = '';
+        let   buf      = '';
+        let   curEvt   = '';
+        let   dataLines = [];
 
         while (true) {
             const { value, done } = await reader.read();
@@ -346,24 +367,42 @@ async function sendMessage() {
                 if (line.startsWith('event: ')) {
                     curEvt = line.slice(7).trim();
                 } else if (line.startsWith('data: ')) {
-                    try {
-                        const payload = JSON.parse(line.slice(6));
-                        handleSse(curEvt, payload);
-                    } catch {}
+                    dataLines.push(line.slice(6));
+                } else if (line.startsWith('data:')) {
+                    dataLines.push(line.slice(5)); // no-space variant per SSE spec
                 } else if (line === '') {
-                    curEvt = ''; // reset after blank separator
+                    // Blank line = end of this event. Join multi-line data
+                    // fields with \n per the SSE spec before parsing.
+                    if (dataLines.length) {
+                        try {
+                            handleSse(curEvt, JSON.parse(dataLines.join('\n')));
+                        } catch (e) {
+                            console.warn('SSE parse error', e, dataLines.join('\n'));
+                        }
+                    }
+                    dataLines = [];
+                    curEvt = '';
                 }
             }
         }
     } catch (err) {
-        chatHistory[chatHistory.length - 1].content = `⚠ ${err.message}`;
+        if (err.name === 'AbortError') {
+            chatHistory[chatHistory.length - 1].content += '\n_Generation stopped._';
+        } else {
+            chatHistory[chatHistory.length - 1].content = `⚠ ${err.message}`;
+        }
         renderMessages();
     } finally {
         streaming = false;
+        abortController = null;
         setSending(false);
         setStatus('');
         scrollBottom();
     }
+}
+
+function stopGeneration() {
+    abortController?.abort();
 }
 
 function handleSse(event, payload) {
@@ -446,6 +485,7 @@ function renderMessages() {
                 <div class="msg-avatar">AI</div>
                 <div class="msg-content">
                     <div class="msg-bubble">${contentHtml}</div>
+                    ${msg.incomplete ? '<span class="msg-incomplete-tag">⚠ Response was interrupted</span>' : ''}
                     ${badges ? `<div class="source-badges">${badges}</div>` : ''}
                 </div>
             </div>`;
@@ -531,8 +571,11 @@ function setStatus(msg) {
     s.textContent = msg; s.classList.toggle('show', !!msg);
 }
 function setSending(on) {
-    $('btn-send').disabled       = on;
-    $('btn-send').textContent    = on ? 'Sending…' : 'Send';
+    // While streaming, keep the button enabled so it can be clicked to abort
+    // the in-flight generation instead of disabling all interaction.
+    $('btn-send').disabled       = false;
+    $('btn-send').textContent    = on ? 'Stop' : 'Send';
+    $('btn-send').classList.toggle('btn-stop', on);
     $('chat-textarea').disabled  = on;
 }
 function scrollBottom() {

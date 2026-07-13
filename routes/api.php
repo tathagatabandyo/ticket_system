@@ -37,13 +37,13 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
         // Documents (scoped under agent)
         Route::get('/agents/{agent}/documents', [RagDocumentController::class, 'index']);
-        Route::post('/agents/{agent}/documents', [RagDocumentController::class, 'store']);
+        Route::post('/agents/{agent}/documents', [RagDocumentController::class, 'store'])->middleware('throttle:rag-upload');
         Route::get('/agents/{agent}/documents/{document}/status', [RagDocumentController::class, 'status']);
         Route::delete('/agents/{agent}/documents/{document}', [RagDocumentController::class, 'destroy']);
 
         // Chat (SSE streaming)
         Route::get('/agents/{agent}/chat', [RagChatController::class, 'history']);
-        Route::post('/agents/{agent}/chat', [RagChatController::class, 'stream']);
+        Route::post('/agents/{agent}/chat', [RagChatController::class, 'stream'])->middleware('throttle:rag-chat');
         Route::delete('/agents/{agent}/chat', [RagChatController::class, 'clear']);
     });
 });

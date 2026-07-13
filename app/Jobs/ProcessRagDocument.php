@@ -15,8 +15,14 @@ class ProcessRagDocument implements ShouldQueue
 
     /**
      * Maximum execution time in seconds (embedding large docs can take a while with Ollama).
+     *
+     * NOTE: if the `database` queue connection is used, its `retry_after` config
+     * value must exceed this timeout, or a still-running job can be picked up by
+     * a second worker before this one finishes. See .env.example (DB_QUEUE_RETRY_AFTER).
      */
-    public int $timeout = 600;
+    public const TIMEOUT_SECONDS = 600;
+
+    public int $timeout = self::TIMEOUT_SECONDS;
 
     /**
      * Number of retries on failure.
@@ -30,6 +36,22 @@ class ProcessRagDocument implements ShouldQueue
     public function handle(RagService $ragService): void
     {
         $ragService->ingest($this->document);
+    }
+
+    /**
+     * Backoff (seconds) between retry attempts.
+     */
+    public function backoff(): array
+    {
+        return [30, 90];
+    }
+
+    /**
+     * Hard ceiling on retries regardless of $tries.
+     */
+    public function retryUntil(): \DateTime
+    {
+        return now()->addHours(2);
     }
 
     /**

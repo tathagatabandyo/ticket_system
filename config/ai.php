@@ -18,7 +18,6 @@ return [
     'default_for_audio' => 'openai',
     'default_for_transcription' => 'openai',
     'default_for_embeddings' => env('AI_EMBEDDINGS_PROVIDER', 'ollama'),
-    'default_for_reranking' => 'cohere',
 
     /*
     |--------------------------------------------------------------------------
@@ -36,11 +35,22 @@ return [
     */
 
     'rag' => [
-        'chunk_size'           => (int) env('RAG_CHUNK_SIZE', 2000),
-        'chunk_overlap'        => (int) env('RAG_CHUNK_OVERLAP', 100),
-        'top_k'                => (int) env('RAG_TOP_K', 5),
-        'embedding_dimensions' => (int) env('RAG_EMBEDDING_DIMENSIONS', 768),
-        'max_file_size_mb'     => 50,
+        'chunk_size'                => (int) env('RAG_CHUNK_SIZE', 2000),
+        'chunk_overlap'             => (int) env('RAG_CHUNK_OVERLAP', 100),
+        // When set, chunk size is estimated in tokens instead of raw characters.
+        'chunk_size_tokens'         => env('RAG_CHUNK_SIZE_TOKENS') ? (int) env('RAG_CHUNK_SIZE_TOKENS') : null,
+        'chunk_avg_chars_per_token' => (float) env('RAG_CHUNK_CHARS_PER_TOKEN', 4.0),
+        'top_k'                     => (int) env('RAG_TOP_K', 5),
+        'embedding_dimensions'      => (int) env('RAG_EMBEDDING_DIMENSIONS', 1024),
+        'max_file_size_mb'          => (int) env('RAG_MAX_FILE_SIZE_MB', 50),
+
+        // Retrieval quality (Postgres full-text + pgvector fusion, pure-PHP MMR —
+        // no external reranking API). Both flags can be toggled independently
+        // for a quick rollback without a code change.
+        'hybrid_search_enabled'     => (bool) env('RAG_HYBRID_SEARCH_ENABLED', true),
+        'mmr_enabled'               => (bool) env('RAG_MMR_ENABLED', true),
+        'mmr_lambda'                => (float) env('RAG_MMR_LAMBDA', 0.5),
+        'rrf_k'                     => (int) env('RAG_RRF_K', 60),
     ],
 
     /*
@@ -56,8 +66,11 @@ return [
 
     'caching' => [
         'embeddings' => [
-            'cache' => false,
-            'store' => env('CACHE_STORE', 'database'),
+            // Caches query-time embeddings only (not ingestion-time chunk
+            // embeddings, which are always-unique content). Opt-in.
+            'cache'       => (bool) env('RAG_EMBEDDING_CACHE_ENABLED', false),
+            'store'       => env('CACHE_STORE', 'database'),
+            'ttl_minutes' => (int) env('RAG_EMBEDDING_CACHE_TTL_MINUTES', 360),
         ],
     ],
 

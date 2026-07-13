@@ -2,19 +2,17 @@
 
 namespace App\Services;
 
-use Illuminate\Http\UploadedFile;
 use RuntimeException;
 use Smalot\PdfParser\Parser as PdfParser;
 
 class DocumentTextExtractor
 {
     /**
-     * Extract plain text from the uploaded file.
+     * Extract plain text from a file on disk.
      */
-    public function extract(UploadedFile $file): string
+    public function extract(string $path, string $fileType): string
     {
-        $ext = strtolower($file->getClientOriginalExtension());
-        $path = $file->getRealPath();
+        $ext = strtolower($fileType);
 
         return match ($ext) {
             'txt', 'md'          => $this->extractPlainText($path),
@@ -22,7 +20,7 @@ class DocumentTextExtractor
             'json'               => $this->extractJson($path),
             'html', 'htm'        => $this->extractHtml($path),
             'pdf'                => $this->extractPdf($path),
-            'docx', 'doc'        => $this->extractDocx($file),
+            'docx', 'doc'        => $this->extractDocx($path),
             default              => $this->extractPlainText($path),
         };
     }
@@ -88,7 +86,7 @@ class DocumentTextExtractor
         return $this->jsonToText($data);
     }
 
-    private function jsonToText(mixed $data, int $depth = 0): string
+    private function jsonToText(mixed $data): string
     {
         if (is_string($data)) {
             return $data;
@@ -98,7 +96,7 @@ class DocumentTextExtractor
             $parts = [];
             foreach ($data as $key => $value) {
                 $prefix = is_string($key) ? "{$key}: " : '';
-                $parts[] = $prefix . $this->jsonToText($value, $depth + 1);
+                $parts[] = $prefix . $this->jsonToText($value);
             }
 
             return implode("\n", $parts);
@@ -115,7 +113,13 @@ class DocumentTextExtractor
             throw new RuntimeException("Cannot read HTML file: {$path}");
         }
 
-        // Strip HTML tags while preserving text
+        // Remove <script>/<style> element CONTENT first — strip_tags() only
+        // removes the tags themselves and would otherwise leak JS/CSS text
+        // into the extracted content.
+        $content = preg_replace('/<script\b[^>]*>.*?<\/script>/is', '', $content);
+        $content = preg_replace('/<style\b[^>]*>.*?<\/style>/is', '', $content);
+
+        // Strip remaining HTML tags while preserving text
         $text = html_entity_decode(strip_tags($content), ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
         // Collapse excess whitespace
@@ -190,26 +194,60 @@ class DocumentTextExtractor
         return trim($text);
     }
 
-    private function extractDocx(UploadedFile $file): string
+    private function extractDocx(string $path): string
     {
-        $phpWord  = \PhpOffice\PhpWord\IOFactory::load($file->getRealPath());
+        $phpWord  = \PhpOffice\PhpWord\IOFactory::load($path);
         $sections = $phpWord->getSections();
         $parts    = [];
 
         foreach ($sections as $section) {
             foreach ($section->getElements() as $element) {
-                if (method_exists($element, 'getText')) {
-                    $parts[] = $element->getText();
-                } elseif ($element instanceof \PhpOffice\PhpWord\Element\TextRun) {
-                    foreach ($element->getElements() as $textEl) {
-                        if (method_exists($textEl, 'getText')) {
-                            $parts[] = $textEl->getText();
-                        }
-                    }
-                }
+                $parts[] = $this->extractTextFromDocxElement($element);
             }
         }
 
-        return implode("\n", array_filter($parts));
+        return implode("\n", array_filter($parts, fn ($p) => trim($p) !== ''));
+    }
+
+    /**
+     * Extract plain text from a single PhpWord element, recursing into
+     * TextRun sub-elements. Several PhpWord element getText() methods are
+     * NOT reliably typed as `string`: PreserveText::getText() can return
+     * null|array|string, and Field::getText()/Title::getText() can return
+     * a nested TextRun OBJECT instead of a string. Calling implode()/string
+     * casts on those return values directly throws "Array to string
+     * conversion" or a fatal "Object could not be converted to string" —
+     * every leaf value is explicitly normalized to a string here instead.
+     */
+    private function extractTextFromDocxElement(mixed $element): string
+    {
+        if ($element instanceof \PhpOffice\PhpWord\Element\TextRun) {
+            $parts = array_map(
+                fn ($sub) => $this->extractTextFromDocxElement($sub),
+                $element->getElements()
+            );
+
+            return implode('', array_filter($parts, fn ($p) => trim($p) !== ''));
+        }
+
+        if (! method_exists($element, 'getText')) {
+            return '';
+        }
+
+        return $this->normalizeDocxText($element->getText());
+    }
+
+    /**
+     * Normalize any getText() return shape (string, null, array, or a
+     * nested PhpWord element/TextRun object) down to a plain string.
+     */
+    private function normalizeDocxText(mixed $text): string
+    {
+        return match (true) {
+            $text === null   => '',
+            is_array($text)  => implode('', array_map(fn ($v) => $this->normalizeDocxText($v), $text)),
+            is_object($text) => $this->extractTextFromDocxElement($text),
+            default          => (string) $text,
+        };
     }
 }

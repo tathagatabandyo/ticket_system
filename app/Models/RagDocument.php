@@ -16,13 +16,17 @@ class RagDocument extends Model
         'file_type',
         'size_bytes',
         'chunk_count',
+        'total_chunks',
+        'chunks_processed',
         'status',
         'error_message',
     ];
 
     protected $casts = [
-        'size_bytes'  => 'integer',
-        'chunk_count' => 'integer',
+        'size_bytes'       => 'integer',
+        'chunk_count'      => 'integer',
+        'total_chunks'     => 'integer',
+        'chunks_processed' => 'integer',
     ];
 
     public function agent(): BelongsTo

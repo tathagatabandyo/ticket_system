@@ -251,6 +251,16 @@ html, body {
 .doc-status.indexed    { background: #d1fae5; color: #065f46; }
 .doc-status.failed     { background: #fee2e2; color: #991b1b; }
 
+.doc-progress {
+    height: 4px; border-radius: 2px; background: var(--border-light);
+    margin-top: 6px; overflow: hidden;
+}
+.doc-progress-bar {
+    height: 100%; background: var(--ai-blue); border-radius: 2px;
+    transition: width var(--transition);
+}
+.doc-progress-label { font-size: 10px; color: var(--text-secondary); margin-top: 3px; }
+
 .btn-delete-doc {
     background: none; border: 1px solid var(--border); color: var(--text-secondary);
     padding: 4px 8px; border-radius: var(--radius-xs); font-size: 11px; cursor: pointer;
@@ -413,6 +423,10 @@ html, body {
 }
 .btn-send:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(244,63,94,0.4); }
 .btn-send:disabled { opacity: 0.55; cursor: not-allowed; transform: none; box-shadow: none; background: var(--text-muted); }
+.btn-send.btn-stop { background: linear-gradient(135deg, #64748b, #475569); box-shadow: 0 4px 12px rgba(71,85,105,0.35); }
+.btn-send.btn-stop:hover { box-shadow: 0 6px 16px rgba(71,85,105,0.45); }
+
+.msg-incomplete-tag { display: block; font-size: 11px; color: var(--text-muted); margin-top: 4px; font-style: italic; }
 
 /* ── Source Side Panel ───────────────────────────────────────── */
 .source-panel {

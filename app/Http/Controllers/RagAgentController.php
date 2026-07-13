@@ -77,7 +77,7 @@ class RagAgentController extends Controller
     private function ensureOwns(Request $request, RagAgent $agent): void
     {
         if ($agent->user_id !== $request->user()->id) {
-            abort(403, 'Forbidden.');
+            abort(404, 'Not found.');
         }
     }
 }

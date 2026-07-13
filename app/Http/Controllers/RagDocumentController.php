@@ -40,7 +40,7 @@ class RagDocumentController extends Controller
             'file' => [
                 'required',
                 'file',
-                'max:' . (config('ai.rag.max_file_size_mb', 20) * 1024),
+                'max:' . (config('ai.rag.max_file_size_mb', 50) * 1024),
                 'mimetypes:text/plain,text/csv,text/html,application/json,application/pdf,'
                     . 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,'
                     . 'application/msword,text/markdown',
@@ -92,23 +92,30 @@ class RagDocumentController extends Controller
 
     private function formatDocument(RagDocument $doc): array
     {
+        $percent = $doc->total_chunks
+            ? (int) round(($doc->chunks_processed / max($doc->total_chunks, 1)) * 100)
+            : null;
+
         return [
-            'id'          => $doc->id,
-            'name'        => $doc->name,
-            'file_type'   => $doc->file_type,
-            'size_bytes'  => $doc->size_bytes,
-            'size_human'  => $doc->formatted_size,
-            'chunk_count' => $doc->chunk_count,
-            'status'      => $doc->status,
-            'error'       => $doc->error_message,
-            'created_at'  => $doc->created_at->toISOString(),
+            'id'               => $doc->id,
+            'name'             => $doc->name,
+            'file_type'        => $doc->file_type,
+            'size_bytes'       => $doc->size_bytes,
+            'size_human'       => $doc->formatted_size,
+            'chunk_count'      => $doc->chunk_count,
+            'total_chunks'     => $doc->total_chunks,
+            'chunks_processed' => $doc->chunks_processed,
+            'progress_percent' => $percent,
+            'status'           => $doc->status,
+            'error'            => $doc->error_message,
+            'created_at'       => $doc->created_at->toISOString(),
         ];
     }
 
     private function ensureOwns(Request $request, RagAgent $agent): void
     {
         if ($agent->user_id !== $request->user()->id) {
-            abort(403, 'Forbidden.');
+            abort(404, 'Not found.');
         }
     }
 

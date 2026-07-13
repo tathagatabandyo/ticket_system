@@ -11,12 +11,14 @@ class RagMessage extends Model
         'role',
         'content',
         'sources',
+        'incomplete',
     ];
 
     protected function casts(): array
     {
         return [
-            'sources' => 'array',
+            'sources'    => 'array',
+            'incomplete' => 'boolean',
         ];
     }
 }

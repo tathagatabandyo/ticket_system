@@ -8,7 +8,10 @@ use App\Models\RagMessage;
 use App\Services\RagSearchService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
+use Laravel\Ai\Enums\Lab;
+use Laravel\Ai\Streaming\Events\Error as AiStreamError;
+use Laravel\Ai\Streaming\Events\TextDelta;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class RagChatController extends Controller
@@ -24,7 +27,7 @@ class RagChatController extends Controller
 
         $messages = RagMessage::where('rag_agent_id', $agent->id)
             ->orderBy('id', 'asc')
-            ->get(['role', 'content', 'sources']);
+            ->get(['role', 'content', 'sources', 'incomplete']);
 
         return $this->success('History retrieved.', ['messages' => $messages]);
     }
@@ -41,120 +44,15 @@ class RagChatController extends Controller
         ]);
 
         $userMessage = trim($validated['message']);
-        
+        $userId = $request->user()->id;
+
         // Fetch prior history from DB to pass to the agent
         $priorHistory = RagMessage::where('rag_agent_id', $agent->id)
             ->orderBy('id', 'asc')
             ->get();
 
-        return response()->stream(function () use ($agent, $userMessage, $priorHistory) {
-            // Prevent PHP 30-second execution timeout during long LLM generations
-            set_time_limit(0);
-
-            // Disable output buffering
-            while (ob_get_level() > 0) {
-                ob_end_flush();
-            }
-
-            // Save user message to DB
-            RagMessage::create([
-                'rag_agent_id' => $agent->id,
-                'role'         => 'user',
-                'content'      => $userMessage,
-            ]);
-
-            // ── 1. Semantic retrieval ────────────────────────────────────────
-            $this->sse('status', 'Retrieving relevant document chunks...');
-
-            try {
-                $chunks = $this->searchService->search($userMessage, $agent->id);
-            } catch (\Throwable $e) {
-                $this->sse('error', 'Embedding failed: ' . $e->getMessage());
-                $this->sse('done', '');
-                return;
-            }
-
-            $hasDocuments = $agent->documents()->exists();
-            $sources = [];
-            
-            if (empty($chunks)) {
-                if ($hasDocuments) {
-                    $fallbackMsg = 'The uploaded documents do not contain enough information to answer that question.';
-                    $this->sse('status', 'No relevant chunks found in documents.');
-                } else {
-                    $fallbackMsg = 'You haven\'t uploaded any documents yet. Please add some files to the Knowledge Base first.';
-                    $this->sse('status', 'Knowledge base is empty.');
-                }
-                
-                $this->sse('chunk', $fallbackMsg);
-                $this->sseFull('sources', json_encode(['sources' => []]));
-                $this->sse('done', '');
-                
-                RagMessage::create([
-                    'rag_agent_id' => $agent->id,
-                    'role'         => 'assistant',
-                    'content'      => $fallbackMsg,
-                    'sources'      => [],
-                ]);
-                return;
-            }
-
-            // ── 2. Build context for agent ───────────────────────────────────
-            $context = $this->searchService->buildContext($chunks);
-
-            // ── 3. Stream LLM response ───────────────────────────────────────
-            $model    = $agent->model ?: config('ai.default_model', 'minicpm-v4.6');
-            $ragAgent = new DocumentRagAgent($context, $priorHistory);
-
-            $this->sse('status', 'Generating answer...');
-
-            $fullAssistantText = '';
-
-            try {
-                $streamResponse = $ragAgent->stream(
-                    prompt:   $userMessage,
-                    provider: 'ollama',
-                    model:    $model,
-                    timeout:  120,
-                );
-
-                foreach ($streamResponse as $event) {
-                    if ($event instanceof \Laravel\Ai\Streaming\Events\TextDelta) {
-                        $text = $event->delta ?? '';
-                        if ($text !== '') {
-                            $fullAssistantText .= $text;
-                            $this->sse('chunk', $text);
-                        }
-                    }
-                }
-            } catch (\Throwable $e) {
-                $this->sse('error', 'Generation failed: ' . $e->getMessage());
-                $this->sse('done', '');
-                return;
-            }
-
-            // ── 4. Send sources so client can render badges ──────────────────
-            $sources = array_values(array_map(fn ($chunk, $i) => [
-                'source_num'    => $i + 1,
-                'id'            => $chunk['id'],
-                'document_name' => $chunk['document_name'],
-                'document_id'   => $chunk['document_id'],
-                'chunk_index'   => $chunk['chunk_index'],
-                'similarity'    => $chunk['similarity'],
-                'content'       => $chunk['content'],
-            ], $chunks, array_keys($chunks)));
-
-            $this->sseFull('sources', json_encode(['sources' => $sources]));
-            $this->sse('done', '');
-
-            // Save generated assistant message to DB
-            RagMessage::create([
-                'rag_agent_id' => $agent->id,
-                'role'         => 'assistant',
-                'content'      => $fullAssistantText,
-                'sources'      => $sources,
-            ]);
-
+        return response()->stream(function () use ($agent, $userId, $userMessage, $priorHistory) {
+            $this->runStream($agent, $userId, $userMessage, $priorHistory);
         }, 200, [
             'Content-Type'      => 'text/event-stream',
             'Cache-Control'     => 'no-cache, no-store',
@@ -164,14 +62,215 @@ class RagChatController extends Controller
     }
 
     /**
+     * The full SSE stream body, wrapped in a single try/catch so that ANY
+     * exception — not just the embedding/generation calls — always results
+     * in an `error` + `done` event pair instead of silently terminating the
+     * response and leaving the client's fetch reader hanging.
+     */
+    private function runStream(RagAgent $agent, int $userId, string $userMessage, $priorHistory): void
+    {
+        set_time_limit(0);
+
+        while (ob_get_level() > 0) {
+            ob_end_flush();
+        }
+
+        $startedAt = microtime(true);
+        $fullAssistantText = '';
+        $sources = [];
+        $assistantSaved = false;
+        $aborted = false;
+
+        try {
+            RagMessage::create([
+                'rag_agent_id' => $agent->id,
+                'role'         => 'user',
+                'content'      => $userMessage,
+            ]);
+
+            if (connection_aborted()) {
+                $aborted = true;
+
+                return;
+            }
+
+            $chunks = $this->retrieveChunks($agent, $userMessage);
+
+            if (connection_aborted()) {
+                $aborted = true;
+
+                return;
+            }
+
+            if (empty($chunks)) {
+                $this->streamFallback($agent);
+
+                return;
+            }
+
+            $context = $this->searchService->buildContext($chunks);
+            $model = $agent->model ?: config('ai.default_model', 'minicpm-v4.6');
+            $ragAgent = new DocumentRagAgent($context, $priorHistory);
+
+            $this->sse('status', 'Generating answer...');
+            $this->heartbeat();
+
+            $fullAssistantText = $this->streamGeneration($ragAgent, $userMessage, $model);
+
+            if (connection_aborted()) {
+                $aborted = true;
+            }
+
+            $sources = $this->buildSources($chunks);
+            $this->sseFull('sources', json_encode(['sources' => $sources]));
+            $this->sse('done', '');
+
+            RagMessage::create([
+                'rag_agent_id' => $agent->id,
+                'role'         => 'assistant',
+                'content'      => $fullAssistantText,
+                'sources'      => $sources,
+                'incomplete'   => $aborted,
+            ]);
+            $assistantSaved = true;
+        } catch (\Throwable $e) {
+            Log::error('rag.chat.failed', [
+                'agent_id'    => $agent->id,
+                'user_id'     => $userId,
+                'error'       => $e->getMessage(),
+                'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            ]);
+
+            $this->sse('error', $e->getMessage());
+
+            if (! $assistantSaved && $fullAssistantText !== '') {
+                RagMessage::create([
+                    'rag_agent_id' => $agent->id,
+                    'role'         => 'assistant',
+                    'content'      => $fullAssistantText,
+                    'sources'      => $sources,
+                    'incomplete'   => true,
+                ]);
+                $assistantSaved = true;
+            }
+
+            $this->sse('done', '');
+        } finally {
+            Log::info('rag.chat.completed', [
+                'agent_id'         => $agent->id,
+                'user_id'          => $userId,
+                'message_length'   => mb_strlen($userMessage),
+                'response_length'  => mb_strlen($fullAssistantText),
+                'duration_ms'      => (int) round((microtime(true) - $startedAt) * 1000),
+                'aborted'          => $aborted,
+                'assistant_saved'  => $assistantSaved,
+            ]);
+        }
+    }
+
+    /**
+     * Retrieve relevant chunks, emitting status/heartbeat events around the
+     * (potentially slow) embedding call.
+     */
+    private function retrieveChunks(RagAgent $agent, string $userMessage): array
+    {
+        $this->sse('status', 'Retrieving relevant document chunks...');
+        $this->heartbeat();
+
+        return $this->searchService->search($userMessage, $agent->id);
+    }
+
+    /**
+     * Non-streamed fallback path when the knowledge base has no relevant
+     * (or no) documents at all.
+     */
+    private function streamFallback(RagAgent $agent): void
+    {
+        $hasDocuments = $agent->documents()->exists();
+
+        if ($hasDocuments) {
+            $fallbackMsg = 'The uploaded documents do not contain enough information to answer that question.';
+            $this->sse('status', 'No relevant chunks found in documents.');
+        } else {
+            $fallbackMsg = 'You haven\'t uploaded any documents yet. Please add some files to the Knowledge Base first.';
+            $this->sse('status', 'Knowledge base is empty.');
+        }
+
+        $this->sse('chunk', $fallbackMsg);
+        $this->sseFull('sources', json_encode(['sources' => []]));
+        $this->sse('done', '');
+
+        RagMessage::create([
+            'rag_agent_id' => $agent->id,
+            'role'         => 'assistant',
+            'content'      => $fallbackMsg,
+            'sources'      => [],
+        ]);
+    }
+
+    /**
+     * Stream the LLM generation, relaying TextDelta events as SSE chunks and
+     * handling the laravel/ai Error stream event (previously silently
+     * ignored — a mid-stream provider error would just vanish).
+     */
+    private function streamGeneration(DocumentRagAgent $ragAgent, string $userMessage, string $model, Lab $provider = Lab::Ollama): string
+    {
+        $fullAssistantText = '';
+
+        $streamResponse = $ragAgent->stream(
+            prompt:   $userMessage,
+            provider: $provider,
+            model:    $model,
+            timeout:  120,
+        );
+
+        foreach ($streamResponse as $event) {
+            if (connection_aborted()) {
+                break;
+            }
+
+            if ($event instanceof TextDelta) {
+                $text = $event->delta ?? '';
+                if ($text !== '') {
+                    $fullAssistantText .= $text;
+                    $this->sse('chunk', $text);
+                }
+            } elseif ($event instanceof AiStreamError) {
+                $this->sse('error', 'Generation error: ' . $event->message);
+                if (! $event->recoverable) {
+                    break;
+                }
+            }
+        }
+
+        return $fullAssistantText;
+    }
+
+    /**
+     * @param  array<int, array>  $chunks
+     */
+    private function buildSources(array $chunks): array
+    {
+        return array_values(array_map(fn ($chunk, $i) => [
+            'source_num'    => $i + 1,
+            'id'            => $chunk['id'],
+            'document_name' => $chunk['document_name'],
+            'document_id'   => $chunk['document_id'],
+            'chunk_index'   => $chunk['chunk_index'],
+            'similarity'    => $chunk['similarity'],
+            'content'       => $chunk['content'],
+        ], $chunks, array_keys($chunks)));
+    }
+
+    /**
      * Clear the conversation history for this agent.
      */
     public function clear(Request $request, RagAgent $agent): JsonResponse
     {
         $this->ensureOwns($request, $agent);
-        
+
         RagMessage::where('rag_agent_id', $agent->id)->delete();
-        
+
         return $this->success('Conversation cleared.');
     }
 
@@ -191,12 +290,23 @@ class RagChatController extends Controller
         flush();
     }
 
+    /**
+     * Emit an SSE comment line to keep intermediary buffers/timeouts happy
+     * during the (synchronous, blocking) retrieval and generation-startup
+     * gaps, where no real event would otherwise be sent for a while.
+     */
+    private function heartbeat(): void
+    {
+        echo ": heartbeat\n\n";
+        flush();
+    }
+
     // ─── Auth ─────────────────────────────────────────────────────────────────
 
     private function ensureOwns(Request $request, RagAgent $agent): void
     {
         if ($agent->user_id !== $request->user()->id) {
-            abort(403, 'Forbidden.');
+            abort(404, 'Not found.');
         }
     }
 }
