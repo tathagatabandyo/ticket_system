@@ -151,6 +151,14 @@ html, body {
     transition: border-color var(--transition);
 }
 .agent-select:focus { border-color: var(--accent); }
+.model-select-modal {
+    width: 100%; padding: 11px 14px;
+    border: 1.5px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 14px; color: var(--text-primary);
+    background: var(--bg-input); outline: none; cursor: pointer;
+    transition: border-color var(--transition);
+}
+.model-select-modal:focus { border-color: var(--accent); }
 .btn-new-agent {
     padding: 8px 12px; background: var(--accent-light); color: var(--accent);
     border: none; border-radius: var(--radius-sm); font-size: 13px; font-weight: 600;
@@ -301,6 +309,14 @@ html, body {
     color: #15803d; padding: 5px 10px; border-radius: 20px; font-size: 12px; font-weight: 600;
 }
 .model-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
+.model-select {
+    background: transparent; border: none; outline: none;
+    color: #15803d; font-size: 12px; font-weight: 600;
+    cursor: pointer; padding: 0 2px; appearance: none;
+    -webkit-appearance: none; -moz-appearance: none;
+}
+.model-select:focus { text-decoration: underline; }
+.model-select option { color: #1a1d2e; background: white; font-weight: 500; }
 
 .btn-clear {
     background: none; border: 1px solid var(--border); color: var(--text-secondary);

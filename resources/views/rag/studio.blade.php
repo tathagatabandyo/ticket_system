@@ -149,7 +149,7 @@
             <div class="chat-topbar-right">
                 <div class="model-badge">
                     <span class="dot"></span>
-                    <span id="model-badge-text">minicpm-v4.6 · Local</span>
+                    <select id="model-select" class="model-select" aria-label="Chat model"></select>
                 </div>
                 <button id="btn-clear" class="btn-clear">Clear</button>
             </div>
@@ -220,6 +220,10 @@
             <div class="form-group">
                 <label for="new-agent-desc">Description (optional)</label>
                 <input type="text" id="new-agent-desc" placeholder="What is this agent for?">
+            </div>
+            <div class="form-group">
+                <label for="new-agent-model">Model</label>
+                <select id="new-agent-model" class="model-select-modal"></select>
             </div>
             <div class="modal-actions">
                 <button type="button" class="btn-secondary" id="btn-cancel-agent">Cancel</button>

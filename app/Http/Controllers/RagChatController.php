@@ -110,12 +110,13 @@ class RagChatController extends Controller
 
             $context = $this->searchService->buildContext($chunks);
             $model = $agent->model ?: config('ai.default_model', 'minicpm-v4.6');
+            $provider = $this->resolveProvider($model);
             $ragAgent = new DocumentRagAgent($context, $priorHistory);
 
             $this->sse('status', 'Generating answer...');
             $this->heartbeat();
 
-            $fullAssistantText = $this->streamGeneration($ragAgent, $userMessage, $model);
+            $fullAssistantText = $this->streamGeneration($ragAgent, $userMessage, $model, $provider);
 
             if (connection_aborted()) {
                 $aborted = true;
@@ -224,6 +225,23 @@ class RagChatController extends Controller
             'content'      => $fallbackMsg,
             'sources'      => [],
         ]);
+    }
+
+    /**
+     * Resolve which Lab provider a given model should be called through,
+     * based on the `provider` key recorded for it in ai.available_models.
+     * Falls back to Ollama if the model isn't in that list (e.g. a legacy
+     * agent whose model predates this config) so existing agents keep
+     * working unchanged.
+     */
+    private function resolveProvider(string $model): Lab
+    {
+        $entry = collect(config('ai.available_models', []))
+            ->firstWhere('value', $model);
+
+        $providerValue = $entry['provider'] ?? 'ollama';
+
+        return Lab::tryFrom($providerValue) ?? Lab::Ollama;
     }
 
     /**

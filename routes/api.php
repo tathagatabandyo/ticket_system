@@ -33,7 +33,9 @@ Route::middleware(['auth:sanctum'])->group(function () {
         // Agents
         Route::get('/agents', [RagAgentController::class, 'index']);
         Route::post('/agents', [RagAgentController::class, 'store']);
+        Route::patch('/agents/{agent}', [RagAgentController::class, 'update']);
         Route::delete('/agents/{agent}', [RagAgentController::class, 'destroy']);
+        Route::get('/models', [RagAgentController::class, 'models']);
 
         // Documents (scoped under agent)
         Route::get('/agents/{agent}/documents', [RagDocumentController::class, 'index']);

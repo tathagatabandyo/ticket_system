@@ -12,6 +12,7 @@ let sources      = [];   // last response sources
 let selectedFile = null;
 let pollTimer    = null;
 let abortController = null;
+let availableModels = [];   // [{value, label}] fetched once from /rag/models
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
@@ -22,10 +23,31 @@ async function boot() {
     try {
         await apiFetch('/user');          // validates token
         showApp();
+        await loadModels();
         await loadAgents();
     } catch {
         logout();
     }
+}
+
+async function loadModels() {
+    try {
+        const res = await apiFetch('/rag/models');
+        availableModels = res.data?.models || [];
+    } catch (err) {
+        console.error('Failed to load models:', err);
+        // Fall back to a safe single default so the selects aren't empty/broken.
+        availableModels = [{ value: 'minicpm-v4.6', label: 'minicpm-v4.6' }];
+    }
+    renderModelOptions();
+}
+
+function renderModelOptions() {
+    const optionsHtml = availableModels.map(m =>
+        `<option value="${escHtml(m.value)}">${escHtml(m.label)}</option>`
+    ).join('');
+    $('model-select').innerHTML = optionsHtml;
+    $('new-agent-model').innerHTML = optionsHtml;
 }
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -106,13 +128,29 @@ function renderAgentSelect() {
 function selectAgent(agent) {
     currentAgent = agent;
     $('agent-select').value         = agent.id;
-    $('model-badge-text').textContent = `${agent.model} · Local`;
+    $('model-select').value         = agent.model;
     $('chat-title-main').textContent  = agent.name + ' — Knowledge Assistant';
     chatHistory = []; sources = [];
     renderMessages();
     loadDocuments();
     loadChatHistory();
 }
+
+$('model-select').addEventListener('change', async () => {
+    if (!currentAgent) return;
+    const newModel = $('model-select').value;
+    const previousModel = currentAgent.model;
+    try {
+        const res = await apiFetch(`/rag/agents/${currentAgent.id}`, 'PATCH', { model: newModel });
+        const updated = res.data?.agent;
+        currentAgent.model = updated.model;
+        const i = agents.findIndex(a => a.id === currentAgent.id);
+        if (i !== -1) agents[i].model = updated.model;
+    } catch (err) {
+        alert('Failed to update model: ' + err.message);
+        $('model-select').value = previousModel;   // revert UI on failure
+    }
+});
 
 async function loadChatHistory() {
     if (!currentAgent) return;
@@ -138,13 +176,14 @@ $('btn-cancel-agent').addEventListener('click', () => $('new-agent-modal').class
 
 $('new-agent-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const name = $('new-agent-name').value.trim();
-    const desc = $('new-agent-desc').value.trim();
+    const name  = $('new-agent-name').value.trim();
+    const desc  = $('new-agent-desc').value.trim();
+    const model = $('new-agent-model').value;
     if (!name) return;
     const btn  = $('btn-create-agent');
     btn.disabled = true;
     try {
-        const res      = await apiFetch('/rag/agents', 'POST', { name, description: desc });
+        const res      = await apiFetch('/rag/agents', 'POST', { name, description: desc, model });
         const newAgent = res.data?.agent;
         agents.unshift(newAgent);
         renderAgentSelect();

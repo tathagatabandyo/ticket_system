@@ -30,6 +30,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Selectable Chat Models (Ollama)
+    |--------------------------------------------------------------------------
+    |
+    | The models a user may pick from in RAG Studio's chat model selector.
+    | Keep this in sync with what's actually pulled in Ollama (`ollama list`
+    | or `GET /api/tags`). Embedding-only models (e.g. qwen3-embedding) must
+    | not appear here — they cannot be used for chat completion.
+    |
+    */
+
+    'available_models' => [
+        ['value' => 'minicpm-v4.6', 'label' => 'minicpm-v4.6', 'provider' => 'ollama'],
+        ['value' => 'minimax-m3:cloud', 'label' => 'minimax m3', 'provider' => 'ollama'],
+        ['value' => 'kimi-k2.7-code:cloud', 'label' => 'kimi-k2.7 code', 'provider' => 'ollama'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | RAG Configuration
     |--------------------------------------------------------------------------
     */
